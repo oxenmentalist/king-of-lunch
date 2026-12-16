@@ -62,6 +62,8 @@ static NSString *anchorScript(NSString *fragment) {
 @property int fontSize;
 @property BOOL hasContent;
 @property BOOL closed;
+@property BOOL printing;
+@property (copy) void (^afterPrinting)(void);
 @property (copy) NSString *path;
 @property (copy) NSString *pendingFragment;
 @property (strong) WKWebView *web;
@@ -74,6 +76,7 @@ static NSString *anchorScript(NSString *fragment) {
 - (void)applyZoom;
 - (void)navigateToFragment:(NSString *)fragment;
 - (void)printToURL:(NSURL *)destination;
+- (void)finishPrinting;
 @end
 
 @interface KOLDelegate : NSObject <NSApplicationDelegate, NSMenuItemValidation>
@@ -121,12 +124,14 @@ static KOLDelegate *delegate;
 }
 - (void)windowWillClose:(NSNotification *)notification {
     self.closed = YES;
+    self.afterPrinting = nil;
     [self.web stopLoading];
     self.web.navigationDelegate = nil;
     uint64_t identifier = self.identifier;
     emit(@"closed", identifier, @"", 0);
     [delegate.documents removeObjectForKey:@(identifier)];
 }
+- (void)windowDidBecomeKey:(NSNotification *)notification { emit(@"focused", self.identifier, @"", 0); }
 - (void)applyZoom {
     NSString *script = [NSString stringWithFormat:@"document.documentElement.style.fontSize='%dpx'", self.fontSize];
     [self.web evaluateJavaScript:script inFrame:nil inContentWorld:world() completionHandler:nil];
@@ -141,13 +146,21 @@ static KOLDelegate *delegate;
 }
 - (void)loadHTML:(NSString *)html generation:(uint64_t)generation {
     if (self.closed || self.generation != generation) return;
+    // The file can change while the print panel is open; keep the printed page stable.
+    if (self.printing) {
+        __weak KOLDocument *document = self;
+        self.afterPrinting = ^{ [document loadHTML:html generation:generation]; };
+        return;
+    }
     void (^load)(void) = ^{
         if (self.closed || self.generation != generation) return;
         // Images are embedded by Go. No base URL grants filesystem access.
         self.navigationGeneration = generation;
         self.navigation = [self.web loadHTMLString:html baseURL:[NSURL URLWithString:documentBase]];
     };
-    if (self.hasContent) {
+    // While a load is unfinished the page has not been scrolled back yet, so the
+    // previously saved position is the right one to keep.
+    if (self.hasContent && !self.navigation) {
         [self.web evaluateJavaScript:@"[window.scrollX,window.scrollY]" inFrame:nil inContentWorld:world()
             completionHandler:^(id value, NSError *error) {
                 if ([value isKindOfClass:[NSArray class]] && [value count] == 2) {
@@ -159,12 +172,14 @@ static KOLDelegate *delegate;
 }
 // destination nil shows the print panel; a file URL saves a PDF without UI.
 - (void)printToURL:(NSURL *)destination {
-    if (self.closed || !self.hasContent || self.window.attachedSheet) {
+    if (self.closed || !self.hasContent || self.printing || self.window.attachedSheet) {
         if (destination) emit(@"printed", self.identifier, @"false", 0);
         return;
     }
+    self.printing = YES;
     [self.web callAsyncJavaScript:printPreparationScript arguments:nil inFrame:nil inContentWorld:world() completionHandler:^(id value, NSError *error) {
         if (self.closed || self.window.attachedSheet) {
+            [self finishPrinting];
             if (destination) emit(@"printed", self.identifier, @"false", 0);
             return;
         }
@@ -190,12 +205,20 @@ static KOLDelegate *delegate;
         [operation runOperationModalForWindow:self.window delegate:self didRunSelector:@selector(printOperationDidRun:success:contextInfo:) contextInfo:destination ? (void *)1 : NULL];
     }];
 }
+- (void)finishPrinting {
+    self.printing = NO;
+    void (^pending)(void) = self.afterPrinting;
+    self.afterPrinting = nil;
+    if (pending) pending();
+}
 - (void)printOperationDidRun:(NSPrintOperation *)operation success:(BOOL)success contextInfo:(void *)contextInfo {
+    [self finishPrinting];
     if (contextInfo) emit(@"printed", self.identifier, success ? @"true" : @"false", 0);
 }
 - (void)webView:(WKWebView *)web didFinishNavigation:(WKNavigation *)navigation {
     if (self.closed || navigation != self.navigation || self.navigationGeneration != self.generation) return;
     self.hasContent = YES;
+    self.navigation = nil;
     uint64_t generation = self.generation;
     NSString *script = [NSString stringWithFormat:@"document.documentElement.style.fontSize='%dpx'; window.scrollTo(%f,%f); %@; true", self.fontSize, self.scrollX, self.scrollY, self.pendingFragment ? anchorScript(self.pendingFragment) : @""];
     self.pendingFragment = nil;

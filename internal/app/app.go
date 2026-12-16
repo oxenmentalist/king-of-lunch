@@ -21,6 +21,10 @@ type document struct {
 	path           string
 	font           int
 	rendering      bool
+	// quiet marks a reload nobody asked for: the view hears only about success.
+	quiet    bool
+	checking bool
+	watch    fileWatch
 }
 type App struct {
 	mu        sync.Mutex
@@ -28,6 +32,7 @@ type App struct {
 	paths     map[string]uint64
 	next      uint64
 	workers   chan struct{}
+	watcher   *watcher
 	// Events supports the independent diagnostic runner. Production never reads
 	// it, so reporting must never block the native main thread.
 	Events chan native.Event
@@ -57,6 +62,10 @@ func (a *App) Run(paths []string) {
 			}
 		case "reload":
 			a.reload(e.ID)
+		case "focused":
+			// Covers changes the kernel cannot report, such as another
+			// computer's edits on a network volume.
+			a.touched(e.ID)
 		case "zoom":
 			delta, _ := strconv.Atoi(e.Value)
 			a.zoom(e.ID, delta)
@@ -67,11 +76,16 @@ func (a *App) Run(paths []string) {
 				delete(a.documents, e.ID)
 			}
 			a.mu.Unlock()
+			go a.watcher.forget(e.ID)
 		}
 		select {
 		case a.Events <- e:
 		default:
 		}
+	}
+	var err error
+	if a.watcher, err = newWatcher(a.touched); err != nil {
+		fmt.Fprintln(os.Stderr, "automatic reload is unavailable:", err)
 	}
 	native.Run()
 }
@@ -118,13 +132,21 @@ func (a *App) reload(id uint64) {
 	if d == nil {
 		return
 	}
+	d.quiet = false
+	a.startRender(d)
+}
+
+// startRender requires a.mu.
+func (a *App) startRender(d *document) {
 	d.generation++
-	native.Begin(id, d.generation)
+	if !d.quiet {
+		native.Begin(d.id, d.generation)
+	}
 	if d.rendering {
 		return
 	}
 	d.rendering = true
-	go a.renderLoop(id)
+	go a.renderLoop(d.id)
 }
 func (a *App) renderLoop(id uint64) {
 	for {
@@ -138,12 +160,16 @@ func (a *App) renderLoop(id uint64) {
 		}
 		generation, path := d.generation, d.path
 		a.mu.Unlock()
+		// Both precede reading, so a write during the read is noticed later.
+		a.watcher.arm(id, path)
+		info := stat(path)
 		html, err := load(path)
 		<-a.workers
 		a.mu.Lock()
 		current := a.documents[id]
 		if current == nil {
 			a.mu.Unlock()
+			a.watcher.forget(id)
 			return
 		}
 		if current.generation != generation {
@@ -151,9 +177,15 @@ func (a *App) renderLoop(id uint64) {
 			continue
 		}
 		current.rendering = false
+		current.watch.read(info)
 		if err != nil {
-			native.Error(id, generation, err.Error())
+			if !current.quiet {
+				native.Error(id, generation, err.Error())
+			}
 		} else {
+			if current.quiet {
+				native.Begin(id, generation)
+			}
 			native.Content(id, generation, html)
 		}
 		a.mu.Unlock()
