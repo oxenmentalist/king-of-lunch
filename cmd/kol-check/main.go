@@ -534,6 +534,55 @@ func (s *suite) checkThemes(id uint64, dir, source string) {
 	s.evaluate(id, `getSelection().removeAllRanges(); window.scrollTo(0,0); true`)
 }
 
+// checkAutomaticReload edits the open file without any reload action and leaves
+// the original contents on disk and on screen.
+func (s *suite) checkAutomaticReload(id uint64, document, source string) {
+	heading := func() any { return s.evaluate(id, `document.querySelector('h1').textContent`) }
+	edited := func(title string) string { return strings.Replace(source, "Integration reloaded", title, 1) }
+	errors := func() int {
+		count := 0
+		for _, e := range s.backlog {
+			if e.Kind == "error" {
+				count++
+			}
+		}
+		return count
+	}
+	before := s.number(id, `scrollY`)
+	write(document, edited("Edited in place"))
+	s.wait("loaded", id, 0)
+	after := s.number(id, `scrollY`)
+	s.check("file edited in place reloads automatically", heading() == "Edited in place", nil)
+	s.check("automatic reload retains scroll and zoom", before > 300 && after >= before-32 && after <= before+32 && s.number(id, fontSize) == 18, map[string]float64{"before": before, "after": after})
+
+	initialErrors := errors()
+	if err := os.Remove(document); err != nil {
+		panic(err)
+	}
+	time.Sleep(time.Second)
+	s.check("deleted file keeps its contents without an error", heading() == "Edited in place" && errors() == initialErrors, nil)
+	write(document, string([]byte{0xff, 0xfe}))
+	time.Sleep(time.Second)
+	s.check("unreadable edit keeps its contents without an error", heading() == "Edited in place" && errors() == initialErrors, nil)
+	s.evaluate(id, `window.scrollTo(0,0); document.querySelector('a[href="#bottom"]').click(); true`)
+	s.check("anchors still work after a failed automatic reload", s.eventually(id, `scrollY > 1000`), nil)
+
+	replacement := document + ".tmp"
+	write(replacement, source)
+	if err := os.Rename(replacement, document); err != nil {
+		panic(err)
+	}
+	s.wait("loaded", id, 0)
+	s.check("atomically replaced file reloads automatically", heading() == "Integration reloaded", nil)
+	time.Sleep(time.Second)
+	s.evaluate(id, `true`)
+	repeated := false
+	for _, e := range s.backlog {
+		repeated = repeated || e.Kind == "loaded" && e.ID == id
+	}
+	s.check("unchanged file does not reload again", !repeated, nil)
+}
+
 func (s *suite) run(dir, document, source string, started time.Time, iterations, idleSeconds int, stress, startupOnly, lifecycleOnly bool) {
 	first := s.wait("opened", 0, 0)
 	loaded := s.wait("loaded", first.ID, 0)
@@ -679,8 +728,6 @@ func (s *suite) run(dir, document, source string, started time.Time, iterations,
 	beforeScroll := s.number(id, `scrollY`)
 	updated := strings.Replace(source, "Integration original", "Integration reloaded", 1)
 	write(document, updated)
-	time.Sleep(300 * time.Millisecond)
-	s.check("file is unchanged on screen until explicit reload", s.evaluate(id, `document.querySelector('h1').textContent`) == "Integration original", nil)
 	reloadStart := time.Now()
 	native.Action(id, "reload")
 	loaded = s.wait("loaded", id, 0)
@@ -689,6 +736,8 @@ func (s *suite) run(dir, document, source string, started time.Time, iterations,
 	s.check("reload retains per-window zoom", s.number(id, fontSize) == 18, nil)
 	afterScroll := s.number(id, `scrollY`)
 	s.check("reload restores scroll", beforeScroll > 300 && afterScroll >= beforeScroll-32 && afterScroll <= beforeScroll+32, map[string]float64{"before": beforeScroll, "after": afterScroll})
+
+	s.checkAutomaticReload(id, document, updated)
 
 	write(document, string([]byte{0xff, 0xfe}))
 	native.Action(id, "reload")

@@ -11,7 +11,7 @@ kol "notes/lunch plans.md"
 
 KING OF LUNCH opens a native Mac window with a clean rendering in the **Kanagawa Wave** dark or **Kanagawa Lotus** light palette. By default, it follows the macOS appearance. It renders headings, lists, links, local images, tables, and syntax-colored code blocks. Long documents scroll vertically; wide tables and code blocks have their own horizontal scrolling regions. Text is selectable and copyable.
 
-This is a personal, read-only tool: no editing, file watching, account, background service, or configuration window. Reload is deliberate.
+This is a personal, read-only tool: no editing, account, background service, or configuration window.
 
 ## Build and install
 
@@ -75,6 +75,8 @@ Search is literal, case-insensitive, and wraps at either end of the document. Ma
 Printing uses a light Kanagawa Lotus layout for paper: dark text on white, highlighted code on a pale tint, wrapped code and tables that fit the page width, table headings repeated on each page, and headings kept with the text that follows. Links print their web address. Pages print at a fixed 10.5 pt regardless of window zoom; use the print panel's Scale option to change it. The filename and page numbers appear in the header and footer unless you turn them off in the print panel.
 
 Font size ranges from 10–32 px in 2 px steps, starting at 16 px. Each window keeps its own zoom until closed. Reload preserves zoom and the nearest available scroll position. If the file cannot be read, the previous successful rendering stays visible and an error explains what happened.
+
+Open documents reload automatically, usually within a quarter of a second, when their file changes on disk, including when an editor saves by replacing the file. Like ⌘R, this keeps zoom and scroll position but clears search and text selection. If the file is deleted or becomes unreadable, the last rendering stays visible without an error until the file is readable again. On network volumes, edits made by another computer may not appear until you switch back to the window. Changes to local images alone are not detected; press ⌘R to refresh them. A change made while printing appears after printing finishes.
 
 Click a wide table or code block, then use the left/right arrow keys to scroll it. Horizontal wheel gestures and Shift-wheel also scroll within that region.
 
